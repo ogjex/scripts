@@ -5,7 +5,9 @@
 # - set variables
 # - add variables as arguments
 # - add umount option -u 
+# NB: DO NOT RUN AS SUDO 
+echo "Running as $USER (do not run as root or sudo)"
 sudo dislocker -V /dev/$1 -u -- ~/mount/media/bitlocker/
 sudo mount ~/mount/media/bitlocker/dislocker-file ~/mount/media/bitlocker-loop/
-sudo ls ~/mount/media/bitlocker-loop/
+ls ~/mount/media/bitlocker-loop/
 echo "usb bitlocker drive mounted at ~/mount/media/bitlocker-loop/"
