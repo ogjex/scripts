@@ -1,111 +1,95 @@
 #!/usr/bin/env bash
-# main repo: https://github.com/dzervas/fzf-command-bookmarks
+# fzf-command-bookmarks (bash-only rewrite)
+# Original: https://github.com/dzervas/fzf-command-bookmarks
+#
+# Source this from ~/.bashrc:   source ~/scripts/fzf-command-bookmarks.sh
+#
+#   Ctrl+B             save the command currently on the command line (asks for a title only)
+#   Ctrl+x  and ctrl+b pick a bookmark with fzf and insert it at the cursor
+#
+# File format: one bookmark per line, "command##title"
 
-# the following two hashes do not work on nixos
-# hash fzf 2> /dev/null || echo "[fzf-command-bookmarks] fzf binary not found!"
-# hash highlight 2> /dev/null || echo "[fzf-command-bookmarks] highlight binary not found!"
+# Only makes sense in an interactive bash
+[[ $- == *i* ]] || return 0
+[ -n "$BASH_VERSION" ] || return 0
 
-export FZF_COMMAND_BOOKMARKS_FILE="${HOME}/scripts/.fzf-command-bookmarks.txt"
-export FZF_COMMAND_BOOKMARKS_ADD="\C-b"
-export FZF_COMMAND_BOOKMARKS_SHOW="\C-@"
+export FZF_COMMAND_BOOKMARKS_FILE="${FZF_COMMAND_BOOKMARKS_FILE:-${HOME}/scripts/.fzf-command-bookmarks.txt}"
+export FZF_COMMAND_BOOKMARKS_ADD="${FZF_COMMAND_BOOKMARKS_ADD:-\C-b}"
+export FZF_COMMAND_BOOKMARKS_SHOW="${FZF_COMMAND_BOOKMARKS_SHOW:-\C-o}"
 
-check_dependencies() {
-    local dependencies=("fzf" "highlight")  # Accept all arguments as an array
-    local missing=()
-
-    for dep in "${dependencies[@]}"; do
-        if ! type -a "$dep" &> /dev/null; then
-            missing+=("$dep")
-        fi
-    done
-
-    if [ ${#missing[@]} -gt 0 ]; then
-        echo "Error: The following dependencies are missing:"
-        for m in "${missing[@]}"; do
-            echo "  - $m"
-        done
-        return 1
-    fi
-    }
-
-function get_shell() {
-    if [ -n "$BASH_VERSION" ]; then
-	current_shell="bash"
-    elif [ -n "$ZSH_VERSION" ]; then
-	current_shell="zsh"
-    else
-	current_shell="unknown"
-    fi
-}
-# Readline magic helper for bash
-# Found here: https://github.com/junegunn/fzf/wiki/examples#with-write-to-terminal-capabilities
-function __ehc() {
-	if [[ -n $1 ]]; then
-		bind '"\er": redraw-current-line'
-		bind '"\e^": magic-space'
-		READLINE_LINE=${READLINE_LINE:+${READLINE_LINE:0:READLINE_POINT}}${1}${READLINE_LINE:+${READLINE_LINE:READLINE_POINT}}
-		READLINE_POINT=$(( READLINE_POINT + ${#1} ))
-	else
-		bind '"\er":'
-		bind '"\e^":'
+# --- dependency check (uses `return`, never `exit`, because this file is sourced) ---
+__fzf_cb_check_dependencies() {
+	local missing=() dep
+	for dep in fzf; do
+		command -v "$dep" > /dev/null 2>&1 || missing+=("$dep")
+	done
+	if [ ${#missing[@]} -gt 0 ]; then
+		echo "[fzf-command-bookmarks] missing dependencies: ${missing[*]}" >&2
+		return 1
 	fi
 }
 
-function _fzf_command_bookmark_show() {
-	local result=$(cat $FZF_COMMAND_BOOKMARKS_FILE | \
-		fzf --delimiter "##" --print0 --height 40% --header Bookmarks --with-nth -1 \
-		--preview 'echo -e {-1}; echo; echo -E {..-2} | highlight -S bash -O ansi' \
-		--preview-window=wrap --tac | sed 's/\(.*\)##.*/\1/')
+__fzf_cb_check_dependencies || return 0
 
-	case "$current_shell" in
-	    "bash")
-		__ehc "$result";;
-	    "zsh")
-		LBUFFER="$LBUFFER$result"
-		zle reset-prompt;;
-	esac
+# `highlight` is optional: used for the preview if present, plain text otherwise
+if command -v highlight > /dev/null 2>&1; then
+	__FZF_CB_PREVIEW='echo -e {-1}; echo; echo -E {..-2} | highlight -S bash -O ansi'
+else
+	__FZF_CB_PREVIEW='echo -e {-1}; echo; echo -E {..-2}'
+fi
+
+# Make sure the bookmarks file exists
+mkdir -p "$(dirname "$FZF_COMMAND_BOOKMARKS_FILE")" 2> /dev/null
+touch "$FZF_COMMAND_BOOKMARKS_FILE" 2> /dev/null
+
+# --- show: pick a bookmark and insert it at the cursor ---
+__fzf_cb_show() {
+	local selected cmd
+	selected=$(fzf --delimiter '##' --height 40% --header Bookmarks --with-nth -1 \
+		--preview "$__FZF_CB_PREVIEW" --preview-window=wrap --tac \
+		< "$FZF_COMMAND_BOOKMARKS_FILE")
+
+	# Cancelled with Esc / Ctrl+C -> do nothing
+	[ -z "$selected" ] && return 0
+
+	# Strip the trailing "##title"
+	cmd="${selected%##*}"
+
+	READLINE_LINE="${READLINE_LINE:0:READLINE_POINT}${cmd}${READLINE_LINE:READLINE_POINT}"
+	READLINE_POINT=$(( READLINE_POINT + ${#cmd} ))
 }
 
-function _fzf_command_bookmark_add() {
-	local CMD="$1"
-	local TITLE="$2"
-	local REPLY
+# --- add: save the current command line, ask only for a title ---
+__fzf_cb_add() {
+	local cmd="$READLINE_LINE" title
 
-	if [ -z "$CMD" ]; then
-	    case "$current_shell" in
-		"bash")
-		    echo -en "\nCommand to add: "
-		    read -er CMD;;		    
-    "zsh")
-        autoload -Uz read-from-minibuffer
-		    read-from-minibuffer "Command to add: " $LBUFFER $RBUFFER
-		    CMD="$REPLY";;
-	    esac
+	if [ -z "${cmd//[[:space:]]/}" ]; then
+		printf '\n[fzf-command-bookmarks] command line is empty, nothing to save\n'
+		return 0
 	fi
 
-	if [ -z "$TITLE" ]; then
-	    case "$current_shell" in
-		"zsh")
-		    echo -n "Command title: "
-		    read -er TITLE;;
-		"bash")
-		    zle -I
-		    read -r "TITLE?Command title: " < /dev/tty;;
-	    esac
+	# Ask for the title with a tiny fzf prompt (no nested readline, so the
+	# current command line is never executed). Enter = save, Esc = cancel.
+	title=$(fzf --print-query --height 4 --no-info --prompt "Bookmark title: " \
+		--header "$cmd" --header-first < /dev/null)
+	local rc=$?
+	if [ "$rc" -eq 130 ]; then
+		printf '\n[fzf-command-bookmarks] cancelled\n'
+		return 0
 	fi
+	title="${title%%$'\n'*}"
 
-	echo -E "${CMD}##${TITLE}" >> $FZF_COMMAND_BOOKMARKS_FILE
+	# No title typed -> use the command itself
+	[ -z "$title" ] && title="$cmd"
+	printf '\n'
+
+	printf '%s##%s\n' "$cmd" "$title" >> "$FZF_COMMAND_BOOKMARKS_FILE"
+	printf '[fzf-command-bookmarks] saved\n'
 }
 
-check_dependencies
-get_shell
-case "$current_shell" in
-    "bash")
-      bind -x "\"$FZF_COMMAND_BOOKMARKS_ADD\":_fzf_command_bookmark_add"
-      bind -x "\"$FZF_COMMAND_BOOKMARKS_SHOW\":_fzf_command_bookmark_show";;
-    "zsh")
-      zle -N fzf-command-bookmark-add-widget _fzf_command_bookmark_add
-      zle -N fzf-command-bookmark-show-widget _fzf_command_bookmark_show
-  bindkey "$FZF_COMMAND_BOOKMARKS_ADD" fzf-command-bookmark-add-widget
-	bindkey "$FZF_COMMAND_BOOKMARKS_SHOW" fzf-command-bookmark-show-widget;;
-esac
+# --- key bindings ---
+# The add key runs the function, then redraws the prompt (the title prompt moves the cursor).
+bind -x '"\C-x9": __fzf_cb_add'
+bind    '"\C-x8": redraw-current-line'
+bind "\"$FZF_COMMAND_BOOKMARKS_ADD\": \"\\C-x9\\C-x8\""
+bind -x "\"$FZF_COMMAND_BOOKMARKS_SHOW\": __fzf_cb_show"
